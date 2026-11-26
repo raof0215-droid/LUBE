@@ -563,6 +563,10 @@ buildListPane();
 window.addEventListener('hashchange', render);
 render();
 
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
 if (loaded.recovered) {
   ask({
     title: '저장된 데이터를 읽지 못했어요',
