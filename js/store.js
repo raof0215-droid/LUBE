@@ -14,7 +14,7 @@ function isMember(m) {
     && (m.history === undefined || Array.isArray(m.history));
 }
 
-const normalize = (m) => ({ phone: '', memo: '', status: 'active', history: [], ...m });
+const normalize = (m) => ({ phone: '', memo: '', status: 'active', history: [], perPass: m.current.total, ...m });
 
 export function load(storage = defaultStorage()) {
   const raw = storage.getItem(KEY);

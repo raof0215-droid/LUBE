@@ -137,3 +137,11 @@ test('updateInfo changes name/phone/memo and validates name', async () => {
   assert.equal(m.current.total, 8);
   assert.throws(() => updateInfo(m, { name: '' }), /이름을 입력해 주세요/);
 });
+
+test('perPass remembers the purchased pass size, separate from carried total', () => {
+  const m = createMember({ name: 'a', total: 10 }, 'a');
+  assert.equal(m.perPass, 10);
+  const r = renew(attend(m, 8), { total: 12, start: '2026-12-01' });
+  assert.equal(r.current.total, 14);
+  assert.equal(r.perPass, 12);
+});

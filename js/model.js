@@ -32,7 +32,8 @@ export function createMember({ name, phone = '', memo = '', total = 8, start = t
     phone: String(phone).trim(),
     memo: String(memo).trim(),
     status: 'active',
-    current: { start, total: checkTotal(total), attendance: [] },
+    perPass: checkTotal(total),
+    current: { start, total, attendance: [] },
     history: [],
     createdAt: new Date().toISOString(),
   };
@@ -66,7 +67,8 @@ export function undoCheckIn(m, index) {
 export function renew(m, { total, start }) {
   const member = clone(m);
   member.history.push(clonePass(m.current));
-  member.current = { start, total: checkTotal(total) + remaining(m), attendance: [] };
+  member.perPass = checkTotal(total);
+  member.current = { start, total: total + remaining(m), attendance: [] };
   return member;
 }
 

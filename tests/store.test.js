@@ -58,3 +58,8 @@ test('parseBackup rejects foreign JSON, plain text and bad members', () => {
     assert.throws(() => parseBackup(bad), /올바른 백업 파일이 아니에요/, bad);
   }
 });
+
+test('parseBackup fills perPass from current.total when missing', () => {
+  const text = JSON.stringify({ app: 'pilates', members: [{ id: 'x', name: 'a', current: { start: '2026-11-01', total: 6, attendance: [] } }] });
+  assert.equal(parseBackup(text)[0].perPass, 6);
+});
