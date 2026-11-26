@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { load, save, exportBackup, parseBackup, KEY } from '../js/store.js';
+import { load, save, exportBackup, parseBackup, exportCorrupt, KEY } from '../js/store.js';
 import { createMember, checkIn } from '../js/model.js';
 
 function fakeStorage(initial = {}) {
@@ -36,13 +36,30 @@ test('save then load round-trips members', () => {
 test('load keeps corrupt data aside and starts empty', () => {
   const s = fakeStorage({ 'pilates.v1': '{not json' });
   assert.deepEqual(load(s), { members: [], recovered: true });
-  assert.equal(s.getItem('pilates.v1.corrupt'), '{not json');
+  assert.deepEqual(JSON.parse(s.getItem('pilates.v1.corrupt')).map((c) => c.raw), ['{not json']);
+});
+
+test('a second corruption does not overwrite the first kept copy', () => {
+  const s = fakeStorage({ 'pilates.v1': '{first' });
+  load(s);
+  s.setItem('pilates.v1', '{second');
+  load(s);
+  assert.deepEqual(JSON.parse(s.getItem('pilates.v1.corrupt')).map((c) => c.raw), ['{first', '{second']);
+});
+
+test('exportCorrupt returns kept originals as a file, or null when none', () => {
+  assert.equal(exportCorrupt(fakeStorage()), null);
+  const s = fakeStorage({ 'pilates.v1': '{bad' });
+  load(s);
+  const out = exportCorrupt(s, new Date(2026, 10, 26));
+  assert.equal(out.filename, 'pilates-corrupt-2026-11-26.json');
+  assert.match(out.text, /\{bad/);
 });
 
 test('load treats wrong shape as corrupt', () => {
   const s = fakeStorage({ 'pilates.v1': '{"version":1,"members":"oops"}' });
   assert.equal(load(s).recovered, true);
-  assert.equal(s.getItem('pilates.v1.corrupt'), '{"version":1,"members":"oops"}');
+  assert.equal(JSON.parse(s.getItem('pilates.v1.corrupt'))[0].raw, '{"version":1,"members":"oops"}');
 });
 
 test('exportBackup → parseBackup round-trips with dated filename', () => {
@@ -62,4 +79,18 @@ test('parseBackup rejects foreign JSON, plain text and bad members', () => {
 test('parseBackup fills perPass from current.total when missing', () => {
   const text = JSON.stringify({ app: 'pilates', members: [{ id: 'x', name: 'a', current: { start: '2026-11-01', total: 6, attendance: [] } }] });
   assert.equal(parseBackup(text)[0].perPass, 6);
+});
+
+test('parseBackup rejects members that would break the screens', () => {
+  const ok = { id: 'x', name: 'a', current: { start: '2026-11-01', total: 6, attendance: ['2026-11-02'] } };
+  const wrap = (m) => JSON.stringify({ app: 'pilates', members: [m] });
+  assert.equal(parseBackup(wrap(ok)).length, 1);
+  const bad = [
+    { ...ok, current: { ...ok.current, start: undefined } },
+    { ...ok, current: { ...ok.current, attendance: [123] } },
+    { ...ok, current: { ...ok.current, total: 0 } },
+    { ...ok, status: 'gone' },
+    { ...ok, history: [{ start: '2026-10-01' }] },
+  ];
+  for (const m of bad) assert.throws(() => parseBackup(wrap(m)), /올바른 백업 파일이 아니에요/, JSON.stringify(m));
 });

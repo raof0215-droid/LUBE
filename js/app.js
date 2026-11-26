@@ -2,7 +2,11 @@ import {
   todayStr, createMember, remaining, status, checkIn, undoCheckIn, renew,
   setTotal, updateInfo, withdraw, restore, needsAttention, sortByName,
 } from './model.js';
-import { load, save, exportBackup, parseBackup } from './store.js';
+import { load, save, exportBackup, parseBackup, exportCorrupt } from './store.js';
+import { createCooldown } from './cooldown.js';
+
+// 출석 버튼 연타 시 목록이 밀려 다른 회원이 차감되는 것을 막는다.
+const checkInReady = createCooldown(700);
 
 // ---------- state ----------
 const SETTINGS_KEY = 'pilates.settings';
@@ -136,7 +140,7 @@ const toInt = (v) => (/^\s*\d+\s*$/.test(String(v)) ? parseInt(v, 10) : NaN);
 // ---------- actions ----------
 async function doCheckIn(id) {
   const m = find(id);
-  if (!m) return;
+  if (!m || !checkInReady()) return;
   if (remaining(m) === 0) {
     const go = await ask({
       title: '남은 횟수가 없어요',
@@ -263,17 +267,15 @@ function doRestore(id) {
   toast(`${m.name}님을 복구했어요`);
 }
 
-async function exportData() {
-  const { filename, text } = exportBackup(state.members);
+// 파일을 공유 시트(→ "파일에 저장")로 넘기고, 안 되면 다운로드한다. 취소하면 false.
+async function shareFile({ filename, text }) {
   const file = new File([text], filename, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title: filename });
-      saveSettings({ lastBackup: todayStr() });
-      render();
-      return;
+      return true;
     } catch (e) {
-      if (e.name === 'AbortError') return;
+      if (e.name === 'AbortError') return false;
     }
   }
   const url = URL.createObjectURL(file);
@@ -282,6 +284,11 @@ async function exportData() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return true;
+}
+
+async function exportData() {
+  if (!(await shareFile(exportBackup(state.members)))) return;
   saveSettings({ lastBackup: todayStr() });
   render();
 }
@@ -516,6 +523,12 @@ function renderSettings() {
         h('button', { class: 'btn primary', type: 'button', onclick: exportData }, '백업 파일 만들기'),
         h('button', { class: 'btn', type: 'button', onclick: () => fileInput.click() }, '백업 파일 불러오기'),
         fileInput)),
+
+    exportCorrupt() && [
+      h('div', { class: 'section-title' }, '손상된 데이터'),
+      h('div', { class: 'card', style: 'padding:16px; display:grid; gap:12px' },
+        h('div', { class: 'hint' }, '예전에 읽지 못한 데이터 원본이 보관되어 있어요. 백업이 없다면 이 파일을 저장해 두세요. 복구에 쓸 수 있어요.'),
+        h('div', null, h('button', { class: 'btn', type: 'button', onclick: () => shareFile(exportCorrupt()) }, '손상된 원본 저장하기')))],
 
     h('div', { class: 'section-title' }, `탈퇴 회원 ${withdrawn.length}`),
     withdrawn.length

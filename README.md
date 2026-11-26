@@ -22,4 +22,4 @@ iPad를 바꾸거나 앱을 지웠을 때 **백업 파일 불러오기**로 복�
 - 테스트: `npm test`
 - 로컬 실행: `node tools/serve.mjs` → http://localhost:5173
 - 아이콘 다시 만들기: `node tools/make-icons.mjs`
-- 캐시할 파일 목록을 바꾸면 `sw.js`의 `VERSION`을 올립니다.
+- **앱 파일을 바꿔서 배포할 때마다 `sw.js`의 `VERSION`을 올립니다.** 그래야 iPad가 새 버전을 받습니다. 새 파일을 추가했다면 `FILES` 목록에도 넣으세요.

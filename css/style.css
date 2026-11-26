@@ -104,6 +104,7 @@ body[data-view="detail"] .list-pane { display: none; }
   justify-content: center;
   gap: 6px;
   white-space: nowrap;
+  touch-action: manipulation;
 }
 .btn:active { transform: scale(0.98); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }

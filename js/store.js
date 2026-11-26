@@ -7,11 +7,35 @@ const BAD_BACKUP = '올바른 백업 파일이 아니에요';
 
 const defaultStorage = () => globalThis.localStorage;
 
+const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isPass = (p) => !!p && typeof p === 'object'
+  && isDate(p.start) && Number.isInteger(p.total) && p.total >= 1
+  && Array.isArray(p.attendance) && p.attendance.every(isDate);
+
 function isMember(m) {
   return !!m && typeof m === 'object'
     && typeof m.id === 'string' && typeof m.name === 'string'
-    && !!m.current && Number.isInteger(m.current.total) && Array.isArray(m.current.attendance)
-    && (m.history === undefined || Array.isArray(m.history));
+    && isPass(m.current)
+    && (m.status === undefined || m.status === 'active' || m.status === 'withdrawn')
+    && (m.history === undefined || (Array.isArray(m.history) && m.history.every(isPass)));
+}
+
+function keepCorrupt(storage, raw) {
+  let kept = [];
+  try {
+    const prev = JSON.parse(storage.getItem(CORRUPT_KEY) || '[]');
+    if (Array.isArray(prev)) kept = prev;
+  } catch {
+    kept = [{ at: null, raw: storage.getItem(CORRUPT_KEY) }];
+  }
+  kept.push({ at: new Date().toISOString(), raw });
+  storage.setItem(CORRUPT_KEY, JSON.stringify(kept));
+}
+
+export function exportCorrupt(storage = defaultStorage(), now = new Date()) {
+  const kept = storage.getItem(CORRUPT_KEY);
+  if (kept === null) return null;
+  return { filename: `pilates-corrupt-${todayStr(now)}.json`, text: kept };
 }
 
 const normalize = (m) => ({ phone: '', memo: '', status: 'active', history: [], perPass: m.current.total, ...m });
@@ -24,7 +48,7 @@ export function load(storage = defaultStorage()) {
     if (!Array.isArray(data?.members) || !data.members.every(isMember)) throw new Error('shape');
     return { members: data.members.map(normalize), recovered: false };
   } catch {
-    storage.setItem(CORRUPT_KEY, raw);
+    keepCorrupt(storage, raw);
     return { members: [], recovered: true };
   }
 }
