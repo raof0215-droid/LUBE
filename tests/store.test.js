@@ -13,8 +13,8 @@ function fakeStorage(initial = {}) {
 }
 
 const sample = () => [
-  checkIn(createMember({ name: '김지은', start: '2026-11-01' }, 'a'), '2026-11-02').member,
-  createMember({ name: '박수진', total: 10, start: '2026-11-03' }, 'b'),
+  checkIn(createMember({ name: '지은', start: '2026-11-01' }, 'a'), '2026-11-02').member,
+  createMember({ name: '수진', total: 10, start: '2026-11-03' }, 'b'),
 ];
 
 test('storage key is pilates.v1', () => {

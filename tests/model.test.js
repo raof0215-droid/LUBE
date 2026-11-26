@@ -17,9 +17,9 @@ test('todayStr uses local date, not UTC', () => {
 });
 
 test('createMember defaults to 8 sessions and trims name', () => {
-  const m = createMember({ name: '  김지은 ', start: '2026-11-15' }, 'a');
+  const m = createMember({ name: '  지은 ', start: '2026-11-15' }, 'a');
   assert.equal(m.id, 'a');
-  assert.equal(m.name, '김지은');
+  assert.equal(m.name, '지은');
   assert.equal(m.current.total, 8);
   assert.equal(m.current.start, '2026-11-15');
   assert.deepEqual(m.current.attendance, []);
@@ -130,8 +130,8 @@ test('functions do not mutate their input', () => {
 test('updateInfo changes name/phone/memo and validates name', async () => {
   const { updateInfo } = await import('../js/model.js');
   assert.equal(typeof updateInfo, 'function');
-  const m = updateInfo(mk('a'), { name: ' 이민아 ', phone: '010', memo: '허리 주의' });
-  assert.equal(m.name, '이민아');
+  const m = updateInfo(mk('a'), { name: ' 민아 ', phone: '010', memo: '허리 주의' });
+  assert.equal(m.name, '민아');
   assert.equal(m.phone, '010');
   assert.equal(m.memo, '허리 주의');
   assert.equal(m.current.total, 8);
