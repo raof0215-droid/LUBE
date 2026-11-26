@@ -15,11 +15,19 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="css/style.css">
 </head>
-<body data-view="list">
+<body data-tab="att" data-view="list">
   <div class="app">
     <aside class="pane list-pane" id="list-pane" aria-label="회원 목록"></aside>
     <main class="pane detail-pane" id="detail-pane"></main>
   </div>
+  <div class="att-view">
+    <section class="pane cal-pane" id="cal-pane" aria-label="달력"></section>
+    <section class="pane day-pane" id="day-pane" aria-label="그날 수업"></section>
+  </div>
+  <nav class="tabbar" aria-label="탭">
+    <button type="button" data-tab="att">출석체크</button>
+    <button type="button" data-tab="members">회원 관리</button>
+  </nav>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <dialog id="dialog"></dialog>
   <script type="module" src="js/app.js"></script>

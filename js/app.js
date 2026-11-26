@@ -1,12 +1,14 @@
 import {
-  todayStr, createMember, remaining, status, checkIn, undoCheckIn, renew,
+  todayStr, createMember, remaining, status, undoCheckIn, renew,
   setTotal, updateInfo, withdraw, restore, needsAttention, sortByName,
+  DAY_ORDER, checkSchedule, setSchedule, slotOn, firstStart, dayStatus,
+  markPresent, markAbsent, clearMark,
 } from './model.js';
 import { load, save, exportBackup, parseBackup, exportCorrupt } from './store.js';
 import { createCooldown } from './cooldown.js';
 
-// 출석 버튼 연타 시 목록이 밀려 다른 회원이 차감되는 것을 막는다.
-const checkInReady = createCooldown(700);
+// 출석/결석 버튼을 실수로 두 번 눌러 체크가 바로 풀리는 것을 막는다.
+const tapReady = createCooldown(350);
 
 // ---------- state ----------
 const SETTINGS_KEY = 'pilates.settings';
@@ -15,6 +17,8 @@ const state = {
   members: loaded.members,
   settings: readSettings(),
   query: '',
+  attDate: todayStr(),
+  membersHash: '#/members',
 };
 
 function readSettings() {
@@ -64,6 +68,10 @@ function fmtDate(s, { short = false } = {}) {
   const year = y === new Date().getFullYear() ? '' : `${y}년 `;
   return `${year}${m}월 ${d}일 (${wd})`;
 }
+
+const fmtDays = (days) => days.map((d) => WEEK[d]).join('·');
+const fmtSlot = (s) => `${s.start}–${s.end}`;
+const fmtSchedule = (schedule) => schedule.map((s) => `${fmtDays(s.days)} ${fmtSlot(s)}`).join(', ');
 
 let toastTimer;
 function toast(msg) {
@@ -137,41 +145,131 @@ function formDialog({ title, message, body, submit, onSubmit }) {
 
 const toInt = (v) => (/^\s*\d+\s*$/.test(String(v)) ? parseInt(v, 10) : NaN);
 
+const plusHour = (t) => {
+  const [hh, mm] = t.split(':').map(Number);
+  return `${String(Math.min(hh + 1, 23)).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+};
+
+// 수업 시간 입력: 요일 버튼 + 시작/끝 시간. 요일을 하나도 고르지 않은 줄은 무시한다.
+function scheduleEditor(initial) {
+  const entries = [];
+  const list = h('div', { class: 'sched-list' });
+  function addRow(slot = { days: [], start: '', end: '' }) {
+    const days = new Set(slot.days);
+    const start = h('input', { type: 'time', value: slot.start || '10:00', 'aria-label': '시작 시간' });
+    const end = h('input', { type: 'time', value: slot.end || plusHour(slot.start || '10:00'), 'aria-label': '끝 시간' });
+    start.addEventListener('change', () => { if (start.value) end.value = plusHour(start.value); });
+    const chips = DAY_ORDER.map((d) => {
+      const b = h('button', { class: `chip ${days.has(d) ? 'on' : ''}`, type: 'button', 'aria-pressed': String(days.has(d)) }, WEEK[d]);
+      b.addEventListener('click', () => {
+        if (days.has(d)) days.delete(d); else days.add(d);
+        b.classList.toggle('on', days.has(d));
+        b.setAttribute('aria-pressed', String(days.has(d)));
+      });
+      return b;
+    });
+    const entry = { read: () => ({ days: [...days], start: start.value, end: end.value }) };
+    const row = h('div', { class: 'sched-row' },
+      h('div', { class: 'chips' }, chips),
+      h('div', { class: 'times' }, start, h('span', null, '~'), end,
+        h('button', {
+          class: 'btn ghost danger',
+          type: 'button',
+          onclick: () => { row.remove(); entries.splice(entries.indexOf(entry), 1); },
+        }, '삭제')));
+    entries.push(entry);
+    list.append(row);
+  }
+  initial.forEach((s) => addRow(s));
+  const el = h('div', { class: 'sched' }, list,
+    h('button', { class: 'btn', type: 'button', onclick: () => addRow() }, '+ 수업 시간 추가'));
+  return { el, read: () => checkSchedule(entries.map((e) => e.read()).filter((s) => s.days.length)) };
+}
+
 // ---------- actions ----------
-async function doCheckIn(id) {
+// 출석체크 탭: 같은 버튼을 다시 누르면 체크가 지워진다.
+async function doMark(id, date, kind) {
   const m = find(id);
-  if (!m || !checkInReady()) return;
-  if (remaining(m) === 0) {
-    const go = await ask({
-      title: '남은 횟수가 없어요',
-      message: `${m.name}님은 ${m.current.total}회를 모두 사용했어요.\n재등록할까요?`,
-      ok: '재등록하기',
-    });
-    if (go) openRenew(id);
-    return;
+  if (!m || !tapReady()) return;
+  try {
+    const cur = dayStatus(m, date);
+    if (cur === kind) {
+      replace(clearMark(m, date));
+      toast(`${m.name}님 체크를 지웠어요`);
+      return;
+    }
+    if (kind === 'absent') {
+      replace(markAbsent(m, date));
+      toast(`${m.name}님 결석${cur === 'present' ? ' · 1회 되돌림' : ''}`);
+      return;
+    }
+    if (date > todayStr()) {
+      toast('아직 오지 않은 날은 출석 체크할 수 없어요');
+      return;
+    }
+    if (remaining(m) === 0) {
+      const go = await ask({
+        title: '남은 횟수가 없어요',
+        message: `${m.name}님은 ${m.current.total}회를 모두 사용했어요.\n재등록하고 출석 체크할까요?`,
+        ok: '재등록하기',
+      });
+      if (!go || !(await openRenew(id))) return;
+    }
+    const r = markPresent(find(id), date);
+    replace(r.member);
+    if (r.justFinished) {
+      const go = await ask({
+        title: '횟수를 모두 사용했어요',
+        message: `${m.name}님 ${r.member.current.total}회를 모두 사용했어요.\n재등록이 필요해요.`,
+        ok: '지금 재등록',
+        cancel: '나중에',
+      });
+      if (go) openRenew(id);
+    } else {
+      toast(`${m.name}님 출석 · 남은 ${remaining(r.member)}회`);
+    }
+  } catch (err) {
+    toast(err.message);
   }
-  const today = todayStr();
-  if (m.current.attendance.includes(today)) {
-    const again = await ask({
-      title: '오늘 이미 출석했어요',
-      message: `${m.name}님은 오늘 출석 기록이 있어요.\n한 번 더 차감할까요?`,
-      ok: '한 번 더 차감',
-    });
-    if (!again) return;
-  }
-  const r = checkIn(find(id), today);
-  replace(r.member);
-  if (r.justFinished) {
-    const go = await ask({
-      title: '횟수를 모두 사용했어요',
-      message: `${m.name}님 ${r.member.current.total}회를 모두 사용했어요.\n재등록이 필요해요.`,
-      ok: '지금 재등록',
-      cancel: '나중에',
-    });
-    if (go) openRenew(id);
-  } else {
-    toast(`${m.name}님 출석 · 남은 ${remaining(r.member)}회`);
-  }
+}
+
+async function markAllPresent(date, ids) {
+  const ok = await ask({
+    title: `${ids.length}명 모두 출석할까요?`,
+    message: '아직 체크하지 않은 회원을 모두 출석으로 바꾸고 1회씩 차감해요.',
+    ok: '모두 출석',
+  });
+  if (!ok) return;
+  const skipped = [];
+  const members = state.members.map((m) => {
+    if (!ids.includes(m.id)) return m;
+    if (remaining(m) === 0) { skipped.push(m.name); return m; }
+    return markPresent(m, date).member;
+  });
+  commit(members);
+  toast(skipped.length ? `남은 횟수가 없는 ${skipped.join(', ')}님은 빼고 체크했어요` : `${ids.length}명 출석`);
+}
+
+function pickExtra(date, excludeIds) {
+  const others = sortByName(state.members.filter((m) => m.status === 'active' && !excludeIds.includes(m.id)));
+  openDialog((close) => [
+    h('h2', null, '다른 회원 출석'),
+    h('p', null, `${fmtDate(date)} · 보강이나 추가 수업일 때 써요.`),
+    others.length
+      ? h('div', { class: 'card pick-list' }, others.map((m) => h('div', {
+        class: 'row',
+        role: 'button',
+        tabindex: '0',
+        onclick: () => { close(); doMark(m.id, date, 'present'); },
+      },
+      h('div', { class: 'who' },
+        h('div', { class: 'name' }, m.name),
+        h('div', { class: 'sub' }, m.schedule.length ? fmtSchedule(m.schedule) : '수업 시간 미정')),
+      pill(m))))
+      : h('div', { class: 'card empty' }, '추가할 회원이 없어요'),
+    h('div', { class: 'form-actions', style: 'margin-top:16px' },
+      h('button', { class: 'btn', type: 'button', onclick: () => close() }, '닫기')),
+  ]);
 }
 
 function openRenew(id) {
@@ -185,7 +283,7 @@ function openRenew(id) {
   };
   totalInput.addEventListener('input', updatePreview);
   updatePreview();
-  formDialog({
+  return formDialog({
     title: `${m.name}님 재등록`,
     body: [
       field('회차', totalInput, null),
@@ -232,6 +330,21 @@ function openEditInfo(id) {
   });
 }
 
+function openEditSchedule(id) {
+  const m = find(id);
+  const editor = scheduleEditor(m.schedule.length ? m.schedule : [{ days: [], start: '', end: '' }]);
+  formDialog({
+    title: `${m.name}님 수업 시간`,
+    message: '바꾼 시간은 오늘부터 달력에 적용돼요. 지난 날짜는 예전 시간 그대로 남아요.',
+    body: editor.el,
+    submit: '저장',
+    onSubmit: () => {
+      replace(setSchedule(find(id), editor.read()));
+      toast('수업 시간을 저장했어요');
+    },
+  });
+}
+
 async function doUndo(id, index) {
   const m = find(id);
   const date = m.current.attendance[index];
@@ -247,18 +360,35 @@ async function doUndo(id, index) {
   toast('출석을 취소했어요');
 }
 
-async function doWithdraw(id) {
+async function doRemove(id) {
   const m = find(id);
-  const ok = await ask({
-    title: `${m.name}님을 탈퇴 처리할까요?`,
-    message: '목록에서 숨겨지고, 기록은 남아 있어요.\n설정 > 탈퇴 회원에서 언제든 복구할 수 있어요.',
-    ok: '탈퇴 처리',
-    danger: true,
-  });
-  if (!ok) return;
-  replace(withdraw(m));
-  location.hash = '#/';
-  toast(`${m.name}님을 탈퇴 처리했어요`);
+  const withdrawn = m.status === 'withdrawn';
+  const choice = await openDialog((close) => [
+    h('h2', null, `${m.name}님 삭제`),
+    h('p', null, withdrawn
+      ? '완전 삭제하면 회원 정보와 모든 출석 기록이 지워지고 되돌릴 수 없어요.'
+      : '탈퇴: 목록에서 숨기고 기록은 남겨요. 설정에서 다시 복구할 수 있어요.\n완전 삭제: 회원 정보와 모든 기록을 지워요. 되돌릴 수 없어요.'),
+    h('div', { class: 'form-actions stack' },
+      !withdrawn && h('button', { class: 'btn primary', type: 'button', onclick: () => close('withdraw') }, '탈퇴 (기록 보관)'),
+      h('button', { class: 'btn danger solid', type: 'button', onclick: () => close('delete') }, '완전 삭제'),
+      h('button', { class: 'btn', type: 'button', onclick: () => close() }, '취소')),
+  ]);
+  if (choice === 'withdraw') {
+    location.hash = '#/members';
+    replace(withdraw(find(id)));
+    toast(`${m.name}님을 탈퇴 처리했어요`);
+  } else if (choice === 'delete') {
+    const sure = await ask({
+      title: '정말 완전히 삭제할까요?',
+      message: `${m.name}님의 정보와 출석 기록이 모두 사라져요.`,
+      ok: '완전 삭제',
+      danger: true,
+    });
+    if (!sure) return;
+    location.hash = '#/members';
+    commit(state.members.filter((x) => x.id !== id));
+    toast(`${m.name}님을 삭제했어요`);
+  }
 }
 
 function doRestore(id) {
@@ -316,13 +446,18 @@ async function importData(fileInput) {
 }
 
 // ---------- routing ----------
+// #/att/2026-11-26 : 출석체크 탭 · #/members, #/member/id, #/new, #/settings : 회원 관리 탭
 function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
-  if (parts[0] === 'member' && parts[1]) return { name: 'member', id: decodeURIComponent(parts[1]) };
-  if (parts[0] === 'new') return { name: 'new' };
-  if (parts[0] === 'settings') return { name: 'settings' };
-  return { name: 'home' };
+  if (parts[0] === 'member' && parts[1]) return { tab: 'members', name: 'member', id: decodeURIComponent(parts[1]) };
+  if (parts[0] === 'new') return { tab: 'members', name: 'new' };
+  if (parts[0] === 'settings') return { tab: 'members', name: 'settings' };
+  if (parts[0] === 'members') return { tab: 'members', name: 'home' };
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(parts[1] || '') ? parts[1] : null;
+  return { tab: 'att', name: 'att', date };
 }
+
+const goMember = (id) => { location.hash = `#/member/${encodeURIComponent(id)}`; };
 
 // ---------- list pane ----------
 function pill(m) {
@@ -332,22 +467,17 @@ function pill(m) {
 
 function subText(m) {
   const s = status(m);
-  if (s === 'done') return '재등록 필요';
-  if (s === 'low') return '1회 남음';
-  const last = m.current.attendance.at(-1);
-  return last ? `최근 출석 ${fmtDate(last, { short: true })}` : '출석 기록 없음';
+  const sched = m.schedule.length ? fmtSchedule(m.schedule) : '수업 시간 미정';
+  if (s === 'done') return `재등록 필요 · ${sched}`;
+  if (s === 'low') return `1회 남음 · ${sched}`;
+  return sched;
 }
 
 function memberRow(m, selectedId) {
-  const go = () => { location.hash = `#/member/${encodeURIComponent(m.id)}`; };
+  const go = () => goMember(m.id);
   return h('div', { class: `row ${m.id === selectedId ? 'selected' : ''}`, onclick: go, role: 'button', tabindex: '0', onkeydown: (e) => { if (e.key === 'Enter') go(); } },
     h('div', { class: 'who' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, subText(m))),
-    pill(m),
-    h('button', {
-      class: 'btn',
-      type: 'button',
-      onclick: (e) => { e.stopPropagation(); doCheckIn(m.id); },
-    }, '출석'));
+    pill(m));
 }
 
 function buildListPane() {
@@ -399,17 +529,39 @@ function renderListBody() {
 }
 
 // ---------- detail pane ----------
-const backBtn = () => h('button', { class: 'icon-btn back-btn', type: 'button', onclick: () => { location.hash = '#/'; } }, '‹ 회원');
+const backBtn = () => h('button', { class: 'icon-btn back-btn', type: 'button', onclick: () => { location.hash = '#/members'; } }, '‹ 회원');
 
+// 회원 관리 첫 화면: 요일별 고정 수업 시간표
 function renderHome() {
-  const today = todayStr();
-  const came = sortByName(state.members.filter((m) => m.current.attendance.includes(today)));
+  const active = sortByName(state.members.filter((m) => m.status === 'active'));
+  const chip = (m) => h('button', { class: 'name-chip', type: 'button', onclick: () => goMember(m.id) }, m.name);
+  const days = DAY_ORDER.map((d) => {
+    const slots = new Map();
+    for (const m of active) {
+      for (const s of m.schedule) {
+        if (!s.days.includes(d)) continue;
+        const key = fmtSlot(s);
+        if (!slots.has(key)) slots.set(key, []);
+        slots.get(key).push(m);
+      }
+    }
+    return { d, slots: [...slots].sort(([a], [b]) => a.localeCompare(b)) };
+  }).filter((x) => x.slots.length);
+  const unset = active.filter((m) => !m.schedule.length);
+
   return h('div', { class: 'detail-inner' },
-    h('div', { class: 'pane-head' }, h('h1', null, '오늘', h('small', null, fmtDate(today)))),
-    came.length
-      ? [h('div', { class: 'section-title' }, `오늘 출석 ${came.length}명`),
-        h('div', { class: 'card' }, came.map((m) => memberRow(m, null)))]
-      : h('div', { class: 'empty' }, h('strong', null, '오늘 출석한 회원이 아직 없어요'), '왼쪽 목록에서 출석 버튼을 누르거나 회원을 선택하세요'));
+    h('div', { class: 'pane-head' }, h('h1', null, '주간 시간표')),
+    !active.length && h('div', { class: 'empty' }, h('strong', null, '첫 회원을 추가해 보세요'), '+ 추가 버튼을 눌러 회원과 수업 시간을 등록해요'),
+    active.length > 0 && !days.length && h('div', { class: 'empty' }, h('strong', null, '등록된 수업 시간이 없어요'), '회원을 눌러 수업 시간을 설정해 보세요'),
+    days.map(({ d, slots }) => [
+      h('div', { class: 'section-title' }, `${WEEK[d]}요일`),
+      h('div', { class: 'card' }, h('ul', { class: 'list-plain tt' }, slots.map(([time, ms]) => h('li', null,
+        h('span', { class: 'time' }, time),
+        h('span', { class: 'names' }, ms.map(chip)))))),
+    ]),
+    unset.length > 0 && [
+      h('div', { class: 'section-title' }, `수업 시간 미정 ${unset.length}`),
+      h('div', { class: 'card', style: 'padding:12px' }, h('span', { class: 'names' }, unset.map(chip)))]);
 }
 
 function renderMember(m) {
@@ -419,7 +571,12 @@ function renderMember(m) {
   const label = { ok: '이용 중', low: '1회 남음', done: '재등록 필요' }[s];
   const withdrawn = m.status === 'withdrawn';
 
-  const meta = [m.phone, `${m.history.length + 1}번째 회차권`, `${fmtDate(m.current.start)} 등록`].filter(Boolean).join(' · ');
+  const meta = [
+    m.phone,
+    `${m.history.length + 1}번째 회차권`,
+    `${fmtDate(m.current.start)} 등록`,
+    m.absences.length > 0 && `결석 ${m.absences.length}회`,
+  ].filter(Boolean).join(' · ');
 
   const attendance = m.current.attendance
     .map((date, index) => ({ date, index }))
@@ -448,9 +605,17 @@ function renderMember(m) {
         h('span', { class: 'label' }, label)),
       m.current.total <= 40 && h('div', { class: 'dots', 'aria-hidden': 'true' },
         Array.from({ length: m.current.total }, (_, i) => h('span', { class: `dot ${i < used ? 'used' : ''}` }))),
-      h('div', { class: 'actions' },
-        h('button', { class: 'btn primary big', type: 'button', disabled: withdrawn, onclick: () => doCheckIn(m.id) }, '출석 체크'),
-        h('button', { class: 'btn big', type: 'button', disabled: withdrawn, onclick: () => openRenew(m.id) }, '재등록'))),
+      h('div', { class: 'actions one' },
+        h('button', { class: 'btn primary big', type: 'button', disabled: withdrawn, onclick: () => openRenew(m.id) }, '재등록'))),
+    h('div', { class: 'section-title' }, '수업 시간'),
+    h('div', { class: 'card' },
+      m.schedule.length
+        ? h('ul', { class: 'list-plain' }, m.schedule.map((slot) => h('li', null,
+          h('span', { class: 'd' }, `${fmtDays(slot.days)}요일`),
+          h('span', { class: 'time' }, fmtSlot(slot)))))
+        : h('div', { class: 'hint', style: 'padding:16px 16px 4px' }, '고정 수업 시간이 없어요'),
+      h('div', { style: 'padding:4px 12px 12px' },
+        h('button', { class: 'btn', type: 'button', onclick: () => openEditSchedule(m.id) }, m.schedule.length ? '수업 시간 변경' : '수업 시간 설정'))),
     h('div', { class: 'section-title' }, `출석 기록 ${used}`),
     used
       ? h('div', { class: 'card' }, h('ul', { class: 'list-plain' }, attendance))
@@ -461,29 +626,34 @@ function renderMember(m) {
     h('div', { class: 'more-actions' },
       h('button', { class: 'btn', type: 'button', onclick: () => openEditInfo(m.id) }, '정보 수정'),
       h('button', { class: 'btn', type: 'button', onclick: () => openSetTotal(m.id) }, '회차 수정'),
-      !withdrawn && h('button', { class: 'btn danger', type: 'button', onclick: () => doWithdraw(m.id) }, '탈퇴')));
+      h('button', { class: 'btn danger', type: 'button', onclick: () => doRemove(m.id) }, withdrawn ? '완전 삭제' : '삭제')));
 }
 
 function renderNew() {
   const error = h('p', { class: 'error' });
+  const editor = scheduleEditor([{ days: [], start: '', end: '' }]);
   const form = h('form', { class: 'form', novalidate: true },
     field('이름', h('input', { name: 'name', autocomplete: 'off', required: true })),
     field('연락처', h('input', { name: 'phone', type: 'tel' }), '선택'),
     field('메모', h('textarea', { name: 'memo' }), '선택 · 예: 허리 디스크 주의'),
+    h('div', { class: 'field' },
+      h('span', null, '수업 시간'),
+      editor.el,
+      h('small', null, '요일을 누르고 시간을 골라요. 요일마다 시간이 다르면 "+ 수업 시간 추가"를 눌러요.')),
     field('회차', stepper('total', state.settings.defaultTotal), '횟수를 다 쓰면 알림이 떠요'),
     field('등록일', h('input', { name: 'start', type: 'date', value: todayStr() })),
     error,
     h('div', { class: 'form-actions' },
-      h('button', { class: 'btn', type: 'button', onclick: () => { location.hash = '#/'; } }, '취소'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { location.hash = '#/members'; } }, '취소'),
       h('button', { class: 'btn primary', type: 'submit' }, '등록')));
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const v = Object.fromEntries(new FormData(form));
     try {
-      const m = createMember({ ...v, total: toInt(v.total), start: v.start || todayStr() });
+      const m = createMember({ ...v, total: toInt(v.total), start: v.start || todayStr(), schedule: editor.read() });
       state.members = [...state.members, m];
       save(state.members);
-      location.hash = `#/member/${encodeURIComponent(m.id)}`;
+      goMember(m.id);
       toast(`${m.name}님을 등록했어요`);
     } catch (err) {
       error.textContent = err.message;
@@ -532,7 +702,7 @@ function renderSettings() {
 
     h('div', { class: 'section-title' }, `탈퇴 회원 ${withdrawn.length}`),
     withdrawn.length
-      ? h('div', { class: 'card' }, withdrawn.map((m) => h('div', { class: 'row', onclick: () => { location.hash = `#/member/${encodeURIComponent(m.id)}`; } },
+      ? h('div', { class: 'card' }, withdrawn.map((m) => h('div', { class: 'row', onclick: () => goMember(m.id) },
         h('div', { class: 'who' }, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, `남은 ${remaining(m)}회`)),
         h('button', { class: 'btn', type: 'button', onclick: (e) => { e.stopPropagation(); doRestore(m.id); } }, '복구'))))
       : h('div', { class: 'card empty' }, '탈퇴한 회원이 없어요'));
@@ -558,9 +728,127 @@ function renderDetail() {
   pane.replaceChildren(content);
 }
 
+// ---------- attendance tab ----------
+const dateStr = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+// 그 날 수업이 잡힌 회원 + 그 날 출석/결석 기록이 있는 회원
+function rosterOn(date) {
+  const list = [];
+  for (const m of state.members) {
+    const slot = m.status === 'active' && firstStart(m) <= date ? slotOn(m, date) : null;
+    const mark = dayStatus(m, date);
+    if (slot || mark) list.push({ m, slot, mark });
+  }
+  return list.sort((a, b) => (a.slot?.start ?? '99').localeCompare(b.slot?.start ?? '99') || a.m.name.localeCompare(b.m.name, 'ko'));
+}
+
+function renderCalendar(selected) {
+  const [y, mo] = selected.split('-').map(Number);
+  const today = todayStr();
+  const lead = new Date(y, mo - 1, 1).getDay();
+  const count = new Date(y, mo, 0).getDate();
+  const goMonth = (delta) => {
+    const d = new Date(y, mo - 1 + delta, 1);
+    const target = dateStr(d.getFullYear(), d.getMonth() + 1, 1);
+    location.hash = `#/att/${target.slice(0, 7) === today.slice(0, 7) ? today : target}`;
+  };
+
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(h('div', { class: 'day blank' }));
+  for (let d = 1; d <= count; d++) {
+    const date = dateStr(y, mo, d);
+    const roster = rosterOn(date);
+    const marked = roster.filter((r) => r.mark).length;
+    const wd = (lead + d - 1) % 7;
+    let cnt = null;
+    if (roster.length) {
+      const kind = marked === roster.length ? 'complete' : date <= today ? 'todo' : '';
+      cnt = h('span', { class: `cnt ${kind}` }, date <= today || marked ? `${marked}/${roster.length}` : `${roster.length}명`);
+    }
+    const cls = ['day', wd === 0 && 'sun', wd === 6 && 'sat', date === today && 'today', date === selected && 'sel'].filter(Boolean).join(' ');
+    cells.push(h('button', {
+      class: cls,
+      type: 'button',
+      'aria-label': `${fmtDate(date)} 수업 ${roster.length}명`,
+      onclick: () => { location.hash = `#/att/${date}`; },
+    }, h('span', { class: 'num' }, String(d)), cnt));
+  }
+
+  return [
+    h('div', { class: 'pane-head' },
+      h('h1', null, `${y}년 ${mo}월`),
+      h('button', { class: 'icon-btn nav', type: 'button', 'aria-label': '이전 달', onclick: () => goMonth(-1) }, '‹'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { location.hash = `#/att/${today}`; } }, '오늘'),
+      h('button', { class: 'icon-btn nav', type: 'button', 'aria-label': '다음 달', onclick: () => goMonth(1) }, '›')),
+    h('div', { class: 'cal' },
+      WEEK.map((w, i) => h('div', { class: `wd ${i === 0 ? 'sun' : ''} ${i === 6 ? 'sat' : ''}` }, w)),
+      cells),
+    h('div', { class: 'legend' },
+      h('span', null, h('i', { class: 'cnt complete' }, '3/3'), ' 체크 완료'),
+      h('span', null, h('i', { class: 'cnt todo' }, '1/3'), ' 아직 체크 안 한 회원 있음')),
+  ];
+}
+
+function attRow({ m, mark }, date) {
+  return h('div', { class: `att-row ${mark || ''}` },
+    h('div', { class: 'who', onclick: () => goMember(m.id) },
+      h('div', { class: 'name' }, m.name, m.status === 'withdrawn' ? ' (탈퇴)' : ''),
+      h('div', { class: 'sub' }, `남은 ${remaining(m)}/${m.current.total}회`)),
+    h('div', { class: 'seg' },
+      h('button', { class: `btn present ${mark === 'present' ? 'on' : ''}`, type: 'button', 'aria-pressed': String(mark === 'present'), onclick: () => doMark(m.id, date, 'present') }, '출석'),
+      h('button', { class: `btn absent ${mark === 'absent' ? 'on' : ''}`, type: 'button', 'aria-pressed': String(mark === 'absent'), onclick: () => doMark(m.id, date, 'absent') }, '결석')));
+}
+
+function renderDay(date) {
+  const roster = rosterOn(date);
+  const n = (k) => roster.filter((r) => r.mark === k).length;
+  const unmarked = roster.filter((r) => !r.mark && r.m.status === 'active');
+  const groups = new Map();
+  for (const r of roster) {
+    const key = r.slot ? fmtSlot(r.slot) : '시간표 외 (보강·추가 수업)';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+
+  return h('div', { class: 'detail-inner' },
+    h('div', { class: 'pane-head' },
+      h('h1', null, fmtDate(date)),
+      h('button', { class: 'btn', type: 'button', onclick: () => pickExtra(date, roster.map((r) => r.m.id)) }, '+ 다른 회원')),
+    roster.length > 0 && h('div', { class: 'day-sum' },
+      `수업 ${roster.length}명 · 출석 ${n('present')} · 결석 ${n('absent')} · 미체크 ${roster.length - n('present') - n('absent')}`),
+    roster.length
+      ? [...groups].map(([key, rows]) => [
+        h('div', { class: 'section-title' }, key),
+        h('div', { class: 'card' }, rows.map((r) => attRow(r, date)))])
+      : h('div', { class: 'empty' }, h('strong', null, '이 날은 수업이 없어요'), '회원 관리 탭에서 회원별 수업 시간을 등록하면 여기에 나와요'),
+    unmarked.length > 1 && date <= todayStr() && h('div', { class: 'more-actions' },
+      h('button', { class: 'btn', type: 'button', onclick: () => markAllPresent(date, unmarked.map((r) => r.m.id)) }, `미체크 ${unmarked.length}명 모두 출석`)),
+    h('p', { class: 'hint', style: 'margin-top:24px' }, '출석하면 1회 차감돼요. 결석은 차감 없이 기록만 남아요. 같은 버튼을 한 번 더 누르면 체크가 지워져요.'));
+}
+
+let lastAttDate = '';
+function renderAtt(r) {
+  const date = r.date || state.attDate;
+  state.attDate = date;
+  $('#cal-pane').replaceChildren(...renderCalendar(date));
+  $('#day-pane').replaceChildren(renderDay(date));
+  if (date !== lastAttDate) {
+    $('#day-pane').scrollTop = 0;
+    if (lastAttDate && matchMedia('(max-width: 767px)').matches) $('#day-pane').scrollIntoView({ behavior: 'smooth' });
+    lastAttDate = date;
+  }
+}
+
 let lastRouteKey = '';
 function render() {
   const r = route();
+  document.body.dataset.tab = r.tab;
+  for (const b of document.querySelectorAll('.tabbar button')) b.classList.toggle('on', b.dataset.tab === r.tab);
+  if (r.tab === 'att') {
+    renderAtt(r);
+    return;
+  }
+  state.membersHash = location.hash || '#/members';
   document.body.dataset.view = r.name === 'home' ? 'list' : 'detail';
   renderListBody();
   renderDetail();
@@ -573,6 +861,11 @@ function render() {
 
 // ---------- start ----------
 buildListPane();
+for (const b of document.querySelectorAll('.tabbar button')) {
+  b.addEventListener('click', () => {
+    location.hash = b.dataset.tab === 'att' ? `#/att/${state.attDate}` : state.membersHash;
+  });
+}
 window.addEventListener('hashchange', render);
 render();
 

@@ -1,7 +1,7 @@
 // 오프라인 동작용 서비스 워커.
 // 앱 파일을 하나라도 바꿔서 배포할 때마다 VERSION을 올린다.
 // 새 버전은 설치 단계에서 모든 파일을 한꺼번에 받아 두므로, 옛 파일과 새 파일이 섞이지 않는다.
-const VERSION = 'pilates-v2';
+const VERSION = 'pilates-v3';
 const FILES = [
   './',
   './index.html',
