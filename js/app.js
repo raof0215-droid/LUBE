@@ -81,7 +81,7 @@ function openDialog(build) {
       dlg.close();
       resolve(value);
     };
-    dlg.replaceChildren(...[].concat(build(close)));
+    dlg.replaceChildren(...[].concat(build(close)).filter(Boolean));
     dlg.oncancel = (e) => { e.preventDefault(); close(undefined); };
     dlg.showModal();
   });

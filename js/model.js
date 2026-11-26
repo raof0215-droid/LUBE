@@ -75,6 +75,7 @@ export function renew(m, { total, start }) {
 export function setTotal(m, total) {
   const member = clone(m);
   member.current.total = checkTotal(total);
+  member.perPass = Math.max(1, (m.perPass ?? m.current.total) + total - m.current.total);
   return member;
 }
 

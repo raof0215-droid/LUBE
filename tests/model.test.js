@@ -145,3 +145,11 @@ test('perPass remembers the purchased pass size, separate from carried total', (
   assert.equal(r.current.total, 14);
   assert.equal(r.perPass, 12);
 });
+
+test('setTotal shifts perPass by the same amount so renewals follow corrections', () => {
+  const fixed = setTotal(mk('a', 8), 10);          // typo fix, no carry-over
+  assert.equal(fixed.perPass, 10);
+  const carried = renew(attend(mk('b', 8), 6), { total: 8, start: '2026-12-01' }); // total 10, perPass 8
+  assert.equal(setTotal(carried, 12).perPass, 10);
+  assert.equal(setTotal(mk('c', 8), 1).perPass, 1);
+});
